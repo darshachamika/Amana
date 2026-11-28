@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev:api": "tsx backend/server.ts",
+    "dev:api": "tsx --env-file-if-exists=.env backend/server.ts",
     "dev:web": "vite --config frontend/vite.config.ts",
     "check": "tsc --noEmit",
     "build": "npm run check && vite build --config frontend/vite.config.ts"
@@ -11,7 +11,8 @@
   "dependencies": {
     "express": "^5.1.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "postgres": "3.4.9"
   },
   "devDependencies": {
     "vite": "^7.0.0",
