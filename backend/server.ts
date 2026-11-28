@@ -1,4 +1,5 @@
-import express from "express";
+import express, { type ErrorRequestHandler } from "express";
+import { db, changeReference, findClaim, listClaims, registerClaim } from "./database";
 import { randomUUID } from "node:crypto";
 import { stageLabels, type Claim, type Policy, type PolicyReferenceHistory } from "../shared/contracts";
 
@@ -22,25 +23,45 @@ function validIncidentDate(value: unknown): value is string {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-app.get("/api/policies", (req, res) => {
+app.get("/api/policies", async (req, res) => {
   const reference = req.query.reference;
-  if (typeof reference !== "string" || reference.trim().toUpperCase() !== policy.reference) {
+  const normalized = typeof reference === "string" ? reference.trim().toUpperCase() : "";
+  const match = db
+    ? (await db<Policy[]>`SELECT * FROM amana.policy_lookup WHERE reference = ${normalized}`)[0]
+    : normalized === policy.reference ? policy : undefined;
+  if (!match) {
     res.status(404).json({ message: "No policy matches that reference." });
     return;
   }
-  res.json(policy);
+  res.json(match);
 });
 
-app.get("/api/policies/:id/history", (req, res) => {
+app.get("/api/policies/:id/history", async (req, res) => {
+  if (db) {
+    const [match] = await db`SELECT id FROM amana.policies WHERE id = ${req.params.id}`;
+    if (!match) { res.status(404).json({ message: "Policy not found." }); return; }
+    res.json(await db`
+      SELECT id, policy_id AS "policyId", previous_reference AS "previousReference",
+             reference AS "newReference", changed_at AS "changedAt", changed_by AS "changedBy"
+      FROM amana.policy_reference_versions WHERE policy_id = ${req.params.id} AND changed_at IS NOT NULL
+      ORDER BY changed_at DESC, id
+    `);
+    return;
+  }
   if (req.params.id !== policy.id) { res.status(404).json({ message: "Policy not found." }); return; }
   res.json(policyReferenceHistory.filter((entry) => entry.policyId === policy.id));
 });
 
-app.patch("/api/policies/:id/reference", (req, res) => {
-  if (req.params.id !== policy.id) { res.status(404).json({ message: "Policy not found." }); return; }
+app.patch("/api/policies/:id/reference", async (req, res) => {
+  if (!db && req.params.id !== policy.id) { res.status(404).json({ message: "Policy not found." }); return; }
   const reference = typeof req.body?.reference === "string" ? req.body.reference.trim().toUpperCase() : "";
   if (!/^[A-Z0-9-]{3,40}$/.test(reference)) {
     res.status(400).json({ message: "Enter a policy reference using 3–40 letters, numbers, or hyphens." });
+    return;
+  }
+  if (db) {
+    const result = await changeReference(req.params.id, reference);
+    res.status(result.status).json(result.body);
     return;
   }
   if (reference === policy.reference) {
@@ -57,10 +78,11 @@ app.patch("/api/policies/:id/reference", (req, res) => {
   res.json({ policy, history: policyReferenceHistory.filter((entry) => entry.policyId === policy.id) });
 });
 
-app.post("/api/claims", (req, res) => {
+app.post("/api/claims", async (req, res) => {
   const { policyId, policyPeriodId, referenceVersionId, incidentDate, incidentDescription } = req.body ?? {};
-  if (policyId !== policy.id || policyPeriodId !== policy.policyPeriodId ||
-      referenceVersionId !== policy.referenceVersionId) {
+  if (typeof policyId !== "string" || typeof policyPeriodId !== "string" ||
+      typeof referenceVersionId !== "string" || (!db && (policyId !== policy.id ||
+      policyPeriodId !== policy.policyPeriodId || referenceVersionId !== policy.referenceVersionId))) {
     res.status(400).json({ message: "Select a valid policy reference and period." });
     return;
   }
@@ -76,6 +98,14 @@ app.post("/api/claims", (req, res) => {
   const key = req.get("Idempotency-Key");
   if (!key || !/^[A-Za-z0-9_-]{1,128}$/.test(key)) {
     res.status(400).json({ message: "Supply a valid registration request key." });
+    return;
+  }
+  if (db) {
+    const result = await registerClaim({
+      policyId, policyPeriodId, referenceVersionId, incidentDate,
+      incidentDescription: incidentDescription.trim(), key,
+    });
+    res.status(result.status).json(result.body);
     return;
   }
   const previous = registrations.get(key);
@@ -105,10 +135,14 @@ app.post("/api/claims", (req, res) => {
   res.status(201).json(claim);
 });
 
-app.get("/api/claims", (req, res) => {
+app.get("/api/claims", async (req, res) => {
   const stage = req.query.stage;
   if (stage !== undefined && (typeof stage !== "string" || !Object.hasOwn(stageLabels, stage))) {
     res.status(400).json({ message: "Unknown workflow stage." });
+    return;
+  }
+  if (db) {
+    res.json(await listClaims((stage as Claim["stage"] | undefined) ?? null));
     return;
   }
   const items = [...claims.values()].reverse()
@@ -117,8 +151,8 @@ app.get("/api/claims", (req, res) => {
   res.json(items);
 });
 
-app.get("/api/claims/:id", (req, res) => {
-  const claim = claims.get(req.params.id);
+app.get("/api/claims/:id", async (req, res) => {
+  const claim = db ? await findClaim(req.params.id) : claims.get(req.params.id);
   if (!claim) {
     res.status(404).json({ message: "Claim not found." });
     return;
@@ -327,12 +361,8 @@ type ClaimDocument = { id: string; name: string; required: boolean; versions: Do
 type DocumentSet = { claimId: string; documents: ClaimDocument[] };
 const requiredDocumentNames = ["Completed claim form", "National identity card", "Vehicle registration", "Accident photographs"];
 const documentSets = new Map<string, DocumentSet>();
-function getDocumentSet(claimId: string): DocumentSet | undefined {
-  const claim = claims.get(claimId);
-  if (!claim) return undefined;
-  let set = documentSets.get(claimId);
-  if (!set) {
-    set = { claimId, documents: requiredDocumentNames.map((name, index) => {
+function createDocumentSet(claimId: string): DocumentSet {
+  return { claimId, documents: requiredDocumentNames.map((name, index) => {
       const id = `document-${index + 1}`;
       const fileName = ["claim-form.pdf", "identity-card.pdf", "vehicle-registration.pdf", "accident-photos.zip"][index];
       return { id, name, required: true, currentVersion: 1, versions: [{
@@ -340,62 +370,116 @@ function getDocumentSet(claimId: string): DocumentSet | undefined {
         verification: "pending", verifiedAt: null, verifiedBy: null, outcome: null,
       }] };
     }) };
-    documentSets.set(claimId, set);
-  }
-  return set;
 }
-function updateClaimDocumentStage(claimId: string, set: DocumentSet) {
-  const claim = claims.get(claimId);
-  if (!claim) return;
-  const allRequiredVerified = set.documents.filter((doc) => doc.required).every((doc) =>
-    doc.versions.find((version) => version.version === doc.currentVersion)?.verification === "verified");
-  if (allRequiredVerified) {
-    claim.stage = "ready_for_estimate";
-    claim.pendingReason = null;
-  } else {
-    claim.stage = "awaiting_documents";
-    claim.pendingReason = "Required documents must be uploaded and verified";
+
+async function editDocuments(claimId: string, edit?: (set: DocumentSet) => boolean) {
+  function apply(claim: Claim, set: DocumentSet) {
+    if (edit && !edit(set)) return undefined;
+    if (edit || !db) {
+      const verified = set.documents.filter((doc) => doc.required).every((doc) =>
+        doc.versions.find((version) => version.version === doc.currentVersion)?.verification === "verified");
+      claim.stage = verified ? "ready_for_estimate" : "awaiting_documents";
+      claim.pendingReason = verified ? null : "Required documents must be uploaded and verified";
+    }
+    return { ...set, claim };
   }
+
+  if (!db) {
+    const claim = claims.get(claimId);
+    if (!claim) return undefined;
+    const set = documentSets.get(claimId) ?? createDocumentSet(claimId);
+    const result = apply(claim, set);
+    if (result) documentSets.set(claimId, set);
+    return result;
+  }
+
+  return db.begin(async (sql) => {
+    const [row] = await sql<{ documentSet: DocumentSet | null }[]>`
+      SELECT document_set AS "documentSet" FROM amana.claims WHERE id::text = ${claimId} FOR UPDATE
+    `;
+    if (!row) return undefined;
+    const [claim] = await sql<Claim[]>`
+      SELECT q.*, c.incident_date::text AS "incidentDate", c.incident_description AS "incidentDescription"
+      FROM amana.staff_work_queue q JOIN amana.claims c USING (id)
+      WHERE c.id::text = ${claimId}
+    `;
+    const set = row.documentSet ?? createDocumentSet(claimId);
+    const result = apply(claim, set);
+    if (result && (edit || !row.documentSet)) {
+      await sql`
+        UPDATE amana.claims SET document_set = ${JSON.stringify(set)}::jsonb,
+          stage = ${claim.stage}, pending_reason = ${claim.pendingReason}
+        WHERE id = ${claim.id}
+      `;
+    }
+    return result;
+  });
 }
-app.get("/api/documents/:claimId", (req, res) => {
-  const set = getDocumentSet(req.params.claimId);
-  if (!set) { res.status(404).json({ message: "Claim not found." }); return; }
-  updateClaimDocumentStage(req.params.claimId, set);
-  res.json({ ...set, claim: claims.get(req.params.claimId) });
+
+app.get("/api/documents/:claimId", async (req, res) => {
+  const result = await editDocuments(req.params.claimId);
+  if (!result) { res.status(404).json({ message: "Claim not found." }); return; }
+  res.json(result);
 });
-app.post("/api/documents/:claimId/:documentId/uploads", (req, res) => {
-  const set = getDocumentSet(req.params.claimId);
-  const document = set?.documents.find((item) => item.id === req.params.documentId);
+
+app.post("/api/documents/:claimId/:documentId/uploads", async (req, res) => {
   const fileName = typeof req.body?.fileName === "string" ? req.body.fileName.trim() : "";
-  if (!set || !document) { res.status(404).json({ message: "Claim document not found." }); return; }
   if (!fileName || fileName.length > 120 || !/^[\w .()-]+\.(pdf|jpg|jpeg|png|zip)$/i.test(fileName)) {
     res.status(400).json({ message: "Enter a valid synthetic file name ending in PDF, JPG, PNG, or ZIP." }); return;
   }
-  const version: DocumentVersion = {
-    id: randomUUID(), version: document.currentVersion + 1, fileName, uploadedAt: new Date().toISOString(),
-    uploadedBy: "Sara Ahmed", verification: "pending", verifiedAt: null, verifiedBy: null, outcome: null,
-  };
-  document.versions.push(version);
-  document.currentVersion = version.version;
-  updateClaimDocumentStage(req.params.claimId, set);
-  res.status(201).json({ ...set, claim: claims.get(req.params.claimId) });
+  const result = await editDocuments(req.params.claimId, (set) => {
+    const document = set.documents.find((item) => item.id === req.params.documentId);
+    if (!document) return false;
+    document.versions.push({
+      id: randomUUID(), version: document.currentVersion + 1, fileName, uploadedAt: new Date().toISOString(),
+      uploadedBy: "Sara Ahmed", verification: "pending", verifiedAt: null, verifiedBy: null, outcome: null,
+    });
+    document.currentVersion++;
+    return true;
+  });
+  if (!result) { res.status(404).json({ message: "Claim document not found." }); return; }
+  res.status(201).json(result);
 });
-app.post("/api/documents/:claimId/:documentId/verification", (req, res) => {
-  const set = getDocumentSet(req.params.claimId);
-  const document = set?.documents.find((item) => item.id === req.params.documentId);
+
+app.post("/api/documents/:claimId/:documentId/verification", async (req, res) => {
   const outcome = req.body?.outcome;
   const note = typeof req.body?.note === "string" ? req.body.note.trim() : "";
-  if (!set || !document) { res.status(404).json({ message: "Claim document not found." }); return; }
-  if (!["verified", "rejected"].includes(outcome)) { res.status(400).json({ message: "Choose verified or rejected." }); return; }
+  if (outcome !== "verified" && outcome !== "rejected") { res.status(400).json({ message: "Choose verified or rejected." }); return; }
   if (!note || note.length > 500) { res.status(400).json({ message: "Enter a verification note of 1–500 characters." }); return; }
-  const version = document.versions.find((item) => item.version === document.currentVersion)!;
-  version.verification = outcome;
-  version.verifiedAt = new Date().toISOString();
-  version.verifiedBy = "Sara Ahmed";
-  version.outcome = note;
-  updateClaimDocumentStage(req.params.claimId, set);
-  res.status(201).json({ ...set, claim: claims.get(req.params.claimId) });
+  const result = await editDocuments(req.params.claimId, (set) => {
+    const document = set.documents.find((item) => item.id === req.params.documentId);
+    const version = document?.versions.find((item) => item.version === document.currentVersion);
+    if (!version) return false;
+    version.verification = outcome;
+    version.verifiedAt = new Date().toISOString();
+    version.verifiedBy = "Sara Ahmed";
+    version.outcome = note;
+    return true;
+  });
+  if (!result) { res.status(404).json({ message: "Claim document not found." }); return; }
+  res.status(201).json(result);
 });
+
+const handleError: ErrorRequestHandler = (error, _req, res, next) => {
+  if (res.headersSent) { next(error); return; }
+  if (error?.status === 400 || error?.status === 413) {
+    res.status(error.status).json({ message: "Invalid request body." });
+    return;
+  }
+  console.error("Request failed");
+  res.status(500).json({ message: "The API could not complete the request." });
+};
+app.use(handleError);
+
+if (db) {
+  try {
+    await db`SELECT document_set FROM amana.claims LIMIT 0`;
+  } catch {
+    console.error("PostgreSQL startup check failed. Check DATABASE_URL and apply both migrations.");
+    await db.end({ timeout: 1 });
+    process.exit(1);
+  }
+}
 
 app.listen(3001, "127.0.0.1", () => console.log("Demo API running on http://127.0.0.1:3001"));
 
