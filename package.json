@@ -3,10 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev:api": "tsx --env-file-if-exists=.env backend/server.ts",
+    "dev:api": "node --env-file-if-exists=.env --import tsx backend/server.ts",
     "dev:web": "vite --config frontend/vite.config.ts",
     "check": "tsc --noEmit",
-    "build": "npm run check && vite build --config frontend/vite.config.ts"
+    "build": "npm run check && vite build --config frontend/vite.config.ts",
+    "start": "node --env-file-if-exists=.env --import tsx backend/server.ts",
+    "bootstrap": "node --env-file-if-exists=.env --import tsx backend/setup.ts",
+    "test:workflow": "node test.mjs"
   },
   "dependencies": {
     "express": "^5.1.0",

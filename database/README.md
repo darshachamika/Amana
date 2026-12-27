@@ -1,19 +1,9 @@
-# PostgreSQL handoff
+# Database operation
 
-H T Alokya (Thisandu) owns the PostgreSQL migrations and synthetic seed. The first integration needs a policy reference, a stable policy ID, and its current period and reference version. It also needs claim registration and a queue projection. See [API contract](../docs/api-contract.md) for the fields the application consumes.
+Use PostgreSQL 17. As migration owner, run the four files under migrations once in number order with stop-on-error. For an existing PR #10 installation, back up and restore into a staging database first, then apply only 003 and 004. No migration deletes earlier data. Legacy rows without vehicle aliases, period dates or recorded creators are intentionally excluded from the new UI. Reconcile them separately before cutover. Never invent a creator or turn synthetic data into insurer data.
 
-## Run with PostgreSQL
+Create a separate login called amana_runtime without schema ownership or role management. Run runtime.sql as owner. Use that login for DATABASE_URL. Set a persistent private DOCUMENT_DIR outside the static root. Configure verified TLS for remote databases. Preserve the original schema owner for migrations only.
 
-1. Create a local database named `amana`. In pgAdmin Query Tool, execute
-   `migrations/001_postgresql_foundation.sql` followed by `migrations/002_api_persistence.sql`.
-2. Copy `.env.example` to `.env` in the repository root. Replace the placeholders
-   in `DATABASE_URL` with your local credentials. Percent-encode URL special
-   characters in the username and password. Keep `.env` out of Git.
-3. Run `npm ci`, then run `npm run dev:api` and `npm run dev:web` in separate terminals.
-4. Look up `DEMO-MOTOR-001`, register a synthetic claim and open the Work Queue.
-   Restart the API and check that the claim and its document checklist persist.
+Back up PostgreSQL and private storage together with writes stopped. Restore into a separate environment and verify the latest timeline ID, record counts and sample downloads before switching. File writes use unique paths and rollback cleanup. A crash may leave unreferenced files. Reconcile these against uploads.id before any cleanup.
 
-With no `DATABASE_URL`, the API uses the original in-memory demo. With a
-connection configured, policy lookup and reference history, claim intake and
-the work queue, and document checklist metadata use PostgreSQL. The standalone
-renewal and estimate demo routes still use in-memory records.
+The queue uses claims joined to their original reference version. The application keeps operational events in timeline and row changes in audit_events. Views include pending_documents, workload, renewal_exceptions and latest_estimate_decision. Checklist versions apply only to future files. Estimate totals use PostgreSQL numeric arithmetic in LKR. Period exceptions are advisory. No rule determines liability or payment.
