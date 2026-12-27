@@ -59,7 +59,7 @@ export function DocumentVerification() {
   return <>
     <p className="preview-note"><strong>Document verification</strong> · Synthetic uploads only; no real files are stored.</p>
     <Panel title="Select claim"><label>Claim<select value={claimId} onChange={e => setClaimId(e.target.value)}><option value="">Choose a claim</option>{claims.map(c => <option key={c.id} value={c.id}>{c.claimNumber} · {c.policyReference}</option>)}</select></label>
-      {set && <Facts rows={[["Claim", set.claim.claimNumber], ["Current stage", set.claim.stage.replaceAll("_", " ")], ["Required documents", `${set.documents.filter(d => d.required && d.versions.find(v => v.version === d.currentVersion)?.verification === "verified").length} / ${set.documents.filter(d => d.required).length} verified"]]}/>}
+      {set && <Facts rows={[["Claim", set.claim.claimNumber], ["Current stage", set.claim.stage.replaceAll("_", " ")], ["Required documents", `${set.documents.filter(d => d.required && d.versions.find(v => v.version === d.currentVersion)?.verification === "verified").length} / ${set.documents.filter(d => d.required).length} verified`]]}/>}
     </Panel>
     {error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status" className="notice">{notice}</p>}
