@@ -349,8 +349,8 @@ app.post("/api/estimates/:claimReference/comments", (req, res) => {
   };
   record.comments.unshift(reviewerComment);
   if (action === "approve") record.status = "approved";
-  else if (action === "amend") record.status = "amendment_requested";
-  else if (action === "return") record.status = "returned";
+  else if (action === "amend") record.status = "changes_requested";
+  else if (action === "return") record.status = "changes_requested";
   res.status(201).json({ comment: reviewerComment, estimate: estimateSnapshot(record) });
 });
 
