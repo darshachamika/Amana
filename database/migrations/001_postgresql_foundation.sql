@@ -100,15 +100,4 @@ FROM amana.claims c
 JOIN amana.policy_reference_versions r
   ON r.policy_id = c.policy_id AND r.id = c.reference_version_id;
 
-INSERT INTO amana.policies (id) VALUES ('demo-policy')
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO amana.policy_periods (policy_id, id)
-VALUES ('demo-policy', 'demo-period')
-ON CONFLICT (policy_id, id) DO NOTHING;
-
-INSERT INTO amana.policy_reference_versions (policy_id, id, reference)
-VALUES ('demo-policy', 'demo-reference-v1', 'DEMO-MOTOR-001')
-ON CONFLICT (policy_id, id) DO NOTHING;
-
 COMMIT;
