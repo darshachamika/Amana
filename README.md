@@ -1,8 +1,53 @@
-# Amana • Motor claims workspace
+<div align="center">
+
+<img src="docs/readme-mark.svg" width="112" alt="Amana icon" />
+
+# Amana
+
+### Follow a motor claim from intake to handover.
+
+An academic staff workspace for registering incidents, checking documents and reviewing repair estimates. Use synthetic policies and files only.
+
+<img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-d97706?style=for-the-badge&amp;logo=typescript&amp;logoColor=white" />
+<img alt="Node.js" src="https://img.shields.io/badge/Node.js-24334B?style=for-the-badge&amp;logo=nodedotjs&amp;logoColor=white" />
+<img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-3949AB?style=for-the-badge&amp;logo=postgresql&amp;logoColor=white" />
+
+[Walkthrough](#walkthrough) · [Architecture](#architecture) · [Run locally](#run-locally) · [Report an issue](https://github.com/darshachamika/Amana/issues)
+
+</div>
+
+---
+
+## Walkthrough
+
+### When an estimate changes
+
+A reviewer finds a missing document. Intake needs to see what to correct, and the supervisor needs to know which estimate is ready for a decision.
+
+1. Intake registers the incident against a synthetic policy and uploads the supporting files.
+2. The assigned reviewer verifies the current documents or returns them with notes.
+3. A supervisor reviews the latest referred estimate, records a decision and tracks handover.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A["Policy reference"] --> B["Incident intake"]
+    B["Incident intake"] --> C["Document review"]
+    C["Document review"] --> D["Correction"]
+    D["Correction"] --> C["Document review"]
+    C["Document review"] --> E["Estimate referral"]
+    E["Estimate referral"] --> F["Supervisor decision"]
+    F["Supervisor decision"] --> G["Handover if approved"]
+```
+
+The Node.js service uses PostgreSQL for staff access, policy versions, documents and claim history.
+
+## Run locally
 
 Independent CS304.3 staff project. Use synthetic records and files only. The application has no embedded users, simulated sign-in or in-memory storage fallback. It does not issue insurance, determine real coverage, send messages or make payments.
 
-## Start
+### Set up the workspace
 
 1. Install Node 24 and PostgreSQL 17. Run `npm ci` including dev dependencies (the TypeScript runtime uses tsx).
 2. Follow [database setup](database/README.md). Copy .env.example to .env, configure DATABASE_URL and private storage. Do not commit credentials.
